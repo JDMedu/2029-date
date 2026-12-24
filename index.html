@@ -5813,12 +5813,16 @@ allSheetNames.forEach(function(sn) {
     if (sn.indexOf('문항_') !== 0) return;
     var rows = XLSX.utils.sheet_to_json(workbook.Sheets[sn], {header: 1});
     var h = (rows[0] || []).map(function(x) { return String(x || '').trim(); });
-    var c = {n: h.indexOf('번호'), ans: h.indexOf('정답'), pt: h.indexOf('배점'), area: h.indexOf('영역'), type: h.indexOf('유형')};
+    var c = {n: h.indexOf('번호'), ans: h.indexOf('정답'), pt: h.indexOf('배점'), area: h.indexOf('영역'), type: h.indexOf('유형'),
+             deep: h.indexOf('심화'), trap: h.indexOf('함정')};
     if (c.n < 0 || c.ans < 0) { console.warn('문항표 열 없음:', sn); return; }
     window.itemMeta[sn.slice(3)] = rows.slice(1).filter(function(r) { return r && r[c.n] !== undefined && r[c.n] !== ''; })
         .map(function(r) {
-            return {n: Number(r[c.n]), ans: String(r[c.ans]), pt: Number(r[c.pt]) || 0,
+            var it = {n: Number(r[c.n]), ans: String(r[c.ans]), pt: Number(r[c.pt]) || 0,
                     area: String(r[c.area] || '').trim(), type: String(r[c.type] || '').trim()};
+            if (r[c.deep]) it.deep = String(r[c.deep]).trim();  // 유형표에서 가져온 시험에만 있음
+            if (r[c.trap]) it.trap = String(r[c.trap]).trim();
+            return it;
         });
 });
 allSheetNames.forEach(function(sn) {
@@ -7479,6 +7483,43 @@ function typeStats(students) {
     return out;
 }
 
+// 함정 = '적절하지 않은 것' 문항에서 틀린 선지를 만든 수법. 이름: [예, 확인 방법]
+var TRAPS = {
+    "긍정·부정 바꾸기": ["있는 것을 없다고 함, 늘어난 것을 줄었다고 함", "서술어가 글과 반대는 아닌지 끝까지 읽으세요."],
+    "인과·주어목적어 바꾸기": ["갑이 을을 도왔는데 을이 갑을 도왔다고 함, 원인을 결과라고 함, 먼저 한 일을 나중에 했다고 함", "누가 누구에게 했는지, 무엇이 먼저이고 원인인지 화살표로 표시하세요."],
+    "주어 바꾸기": ["갑이 한 말을 을이 했다고 함", "누가 한 말·행동인지 글에서 주어를 다시 확인하세요."],
+    "범위 늘리기·줄이기": ["'일부 학생'을 '모든 학생'이라고 함, '한 번'을 '자주'라고 함", "'모두, 만, 항상, 자주' 같은 말과 빠진 조건을 글과 비교하세요."],
+    "글에 없는 내용": ["글에 나오지 않은 내용이나 쓰지 않은 표현을 있다고 함", "그럴듯해도 글에서 근거를 찾아 밑줄을 그으세요."],
+    "개념 잘못 알기": ["조사를 형용사라고 함", "개념의 뜻부터 떠올린 뒤 선지에 맞춰 보세요."],
+    "<보기>에 잘못 연결하기": ["<보기>의 갑은 글의 '판매자'인데 '구매자'로 설명함", "<보기>의 대상이 글의 무엇과 짝인지 먼저 적으세요."],
+    "낱말 뜻 틀리기": ["'추구하다'를 '넘보다'로 바꿔 씀", "바꾼 말을 문장에 넣어 뜻이 그대로인지 읽어 보세요."],
+    "내용 일치 틀리기": ["'그날부터'를 '다음 날부터'라고 함", "때·장소·숫자 같은 세부 내용을 글과 하나씩 맞춰 보세요."],
+    "감정·태도 잘못 읽기": ["굳게 다짐하는 장면을 슬퍼한다고 함", "인물·화자의 감정이 드러난 말을 찾아 표시하세요."],
+    "맞는 말이지만 묻는 것과 다름": ["내용은 맞지만 발문이 물은 것이 아님", "선지를 읽기 전에 발문이 묻는 것에 밑줄을 그으세요."]
+};
+
+// 자주 놓치는 함정: 5문항 이상 쌓이고, 40% 이상이면서 평소 오답률보다 많이 놓친 것 (프로그램 comment_gen.py와 같은 기준)
+function missedTraps(student) {
+    var meta = window.itemMeta || {}, st = {}, wrong = 0, all = 0;
+    Object.keys(student.grades || {}).forEach(function(test) {
+        var a = student.grades[test].answers;
+        if (!a) return;
+        (meta[test] || []).forEach(function(it, i) {
+            var miss = isCorrect(a.charAt(i), it) ? 0 : 1;
+            wrong += miss;
+            all++;
+            (it.trap ? it.trap.split(', ') : []).forEach(function(k) {
+                var s = st[k] || (st[k] = {name: k, miss: 0, total: 0});
+                s.miss += miss;
+                s.total++;
+            });
+        });
+    });
+    return Object.keys(st).map(function(k) { return st[k]; }).filter(function(s) {
+        return s.total >= 5 && s.miss / s.total >= 0.4 && s.miss / s.total > wrong / all;
+    }).sort(function(a, b) { return b.miss / b.total - a.miss / a.total; }).slice(0, 3);
+}
+
 // 시험 하나의 문항별 정답률과 선지별 선택 비율 (응답이 있는 전체 학생 기준)
 var _itemStatCache = {};
 function itemStats(test) {
@@ -7602,6 +7643,17 @@ function displayTypeAnalysis(student) {
         html += '<p style="margin-bottom: 12px;"><strong>보완할 유형:</strong> ' +
             weak.map(function(s) { return escHtml(s.type) + ' ' + rate(s) + '%'; }).join(' · ') + '</p>';
     }
+    var traps = missedTraps(student);
+    if (traps.length) {
+        html += '<div style="border-top: 2px solid #141414; border-bottom: 1px solid #D9D9D9; padding: 12px 0; margin-bottom: 16px;">' +
+            '<strong>자주 놓치는 함정</strong>' +
+            traps.map(function(s) {
+                return '<p style="margin: 10px 0 0;"><strong style="color: #D4271C;">' + escHtml(s.name) + '</strong> ' +
+                    '<span style="color: #6B6B6B; font-size: 0.9em;">' + s.total + '문항 중 ' + s.miss + '번 놓침</span><br>' +
+                    (TRAPS[s.name] ? '예) ' + escHtml(TRAPS[s.name][0]) + '<br><span style="color: #6B6B6B;">→ ' + escHtml(TRAPS[s.name][1]) + '</span>' : '') + '</p>';
+            }).join('') +
+            '<p style="font-size: 0.8em; color: #6B6B6B; margin: 10px 0 0;">함정 = 틀린 선지를 만든 방법. 여러 회차를 합쳐 5문항 이상 쌓인 것만 보여 줍니다.</p></div>';
+    }
     if (groupTrend(student).tests.length >= 2) {
         html += '<div class="chart-container" style="height: 220px; margin-bottom: 10px;">' +
             '<canvas id="typeTrend_' + student.attendanceNumber + '" aria-label="영역 묶음별 회차 정답률 그래프" role="img"></canvas></div>';
@@ -7646,16 +7698,25 @@ function displayTypeAnalysis(student) {
                     var same = x.st.n ? Math.round((x.st.pick[x.m] || 0) * 100 / x.st.n) : 0;
                     var note = [];
                     if (easy) note.push('<strong style="color: #D4271C;">놓치면 안 되는 문제</strong>');
-                    if (CIRCLED[x.m] && x.st.n >= 3 && same >= 25) note.push('함정 선지 (' + same + '%가 같은 답)');
+                    if (CIRCLED[x.m] && x.st.n >= 3 && same >= 25) note.push('많이 고른 오답 (' + same + '%)');
+                    if (x.it.trap) note.push('놓친 함정: <strong>' + escHtml(x.it.trap) + '</strong>');
                     return '<tr style="border-bottom: 1px solid #EFEFEF; text-align: center;' + (easy ? ' background: #FFFFFF;' : '') + '"><td style="padding: 4px;">' + x.it.n + '</td><td>' +
-                        escHtml(x.it.area) + '</td><td>' + escHtml(x.it.type) + '</td><td>' +
+                        escHtml(x.it.area) + '</td><td>' + escHtml(x.it.type) +
+                        (x.it.deep ? '<br><span style="font-size: 0.85em; color: #6B6B6B;">' + escHtml(x.it.deep) + '</span>' : '') + '</td><td>' +
                         (CIRCLED[x.m] || '무응답') + '</td><td>' + ans + '</td><td>' + x.st.rate + '%</td><td style="text-align: left;">' +
-                        note.join(' · ') + '</td></tr>';
+                        note.join('<br>') + '</td></tr>';
                 }).join('') + '</tbody></table>' +
-                '<p style="font-size: 0.8em; color: #8C8C8C; margin-top: 4px;">놓치면 안 되는 문제 = 전체 정답률 70% 이상 · 함정 선지 = 같은 오답을 고른 학생 25% 이상</p>';
+                '<p style="font-size: 0.8em; color: #8C8C8C; margin-top: 4px;">놓치면 안 되는 문제 = 전체 정답률 70% 이상 · 많이 고른 오답 = 같은 오답을 고른 학생 25% 이상' +
+                (meta[t].some(function(it) { return it.trap; }) ? ' · 놓친 함정 = 틀린 선지를 만든 방법' : '') + '</p>';
         }
         html += '</details>';
     });
+    if (tests.some(function(t) { return meta[t].some(function(it) { return it.trap; }); })) {
+        html += '<details style="margin-top: 12px;"><summary style="cursor: pointer; font-weight: 600;">함정 ' + Object.keys(TRAPS).length + '가지 뜻 보기</summary>' +
+            '<dl style="margin: 8px 0 0; font-size: 0.92em;">' + Object.keys(TRAPS).map(function(k) {
+                return '<dt style="font-weight: 700; margin-top: 10px;">' + escHtml(k) + '</dt><dd style="margin: 2px 0 0;">예) ' + escHtml(TRAPS[k][0]) + '</dd>';
+            }).join('') + '</dl></details>';
+    }
     return html + '</div>';
 }
 
